@@ -1,7 +1,7 @@
 const { default: axios } = require('axios');
 const { myCache } = require("../config")
 const crypto = require('crypto');
-const { prisma } = require("../util/prisma")
+const { db } = require("../util/prisma")
 const { getCustomPlaylist } = require("../spotify/playlist");
 const jwt = require("jsonwebtoken");
 const express = require("express");
@@ -95,20 +95,14 @@ async function saveOrUpdateUser({res,access_token, refresh_token,expires_in}) {
     },
   });
   const { id, display_name } = user.data;
-  let userDB = await prisma.user.findUnique({
-    where: {
-      spotify_id: id,
-    },
-  });
+  let userDB = await db.orm.public.User.where({ spotify_id: id }).first();
   if (!userDB) {
     const playlist_id = (await getCustomPlaylist(id,access_token)).id;
-    userDB = await prisma.user.create({
-      data: {
-        spotify_id: id,
-        playlistId: playlist_id,
-        name: display_name,
-        genres: process.env.GENRES || "indie,rock,pop,alternative,alternative rock,goblincore",
-      },
+    userDB = await db.orm.public.User.create({
+      spotify_id: id,
+      playlistId: playlist_id,
+      name: display_name,
+      genres: process.env.GENRES || "indie,rock,pop,alternative,alternative rock,goblincore",
     });
   }
   const token = jwt.sign(

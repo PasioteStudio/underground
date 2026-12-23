@@ -1,7 +1,7 @@
 const { myCache, newAxios } = require("../config")
 const express = require("express");
 const { authenticate } = require("../middleware/auth");
-const { prisma } = require("../util/prisma");
+const { db } = require("../util/prisma");
 const tracksRouter = express()
 
 tracksRouter.use("/",authenticate)
@@ -11,22 +11,16 @@ tracksRouter.post("/worth",async(req,res)=>{
         res.status(400).json("Wrong tracks!")
         return
     }
-    const not_to_be_added = []
-    //alread used?
-    await prisma.track.findMany({
-        where:{spotifyId:{in:req.body.tracks}}
-    }).then(async(tracks)=>{
-        for(const track of tracks){
-            const alreadyUsed = await prisma.UsedTracksByUser.findUnique({
-                where:{trackId:track.id,userId:Number.parseInt(req.user.id)}
-            })
-            if(alreadyUsed){
-                not_to_be_added.push(track.spotifyId)
-            }
-        }
-    })
-    //
-    const to_be_added = req.body.tracks.filter(track=>!not_to_be_added.includes(track))
+    const userId = Number.parseInt(req.user.id);
+    const tracks = await db.orm.public.Track
+        .where((track) => track.spotifyId.in(req.body.tracks))
+        .all();
+    const usedTracks = await db.orm.public.UsedTracksByUser.where({ userId }).all();
+    const usedTrackIds = new Set(usedTracks.map((track) => track.trackId));
+    const alreadyUsed = new Set(
+        tracks.filter((track) => usedTrackIds.has(track.id)).map((track) => track.spotifyId)
+    );
+    const to_be_added = req.body.tracks.filter((track) => !alreadyUsed.has(track));
     res.json(to_be_added)
 })
 
@@ -35,9 +29,8 @@ tracksRouter.get("/ban/:artist",async(req,res)=>{
         res.status(400).json("Wrong artist!")
         return
     }
-    const artist = await prisma.artist.findUnique({
-        where:{spotifyId:req.params.artist}
-    })
+    const userId = Number.parseInt(req.user.id);
+    const artist = await db.orm.public.Artist.where({ spotifyId: req.params.artist }).first();
     if(!artist){
         const artistData = await newAxios.get(`https://api.spotify.com/v1/artists/${req.params.artist}`,{
             headers: {
@@ -46,40 +39,18 @@ tracksRouter.get("/ban/:artist",async(req,res)=>{
         }).then(response=>{
             return {id:response.data.id,name:response.data.name}
         })
-        await prisma.user.update({
-            where:{id:Number.parseInt(req.user.id)},
-            data:{
-                bannedArtists: {
-                    create:[{
-                        artist:{
-                            create:{
-                                spotifyId:artistData.id,
-                                name:artistData.name
-                            }
-                        }
-                    }]
-                }
-            }
+        await db.transaction(async (tx) => {
+            const newArtist = await tx.orm.public.Artist.create({
+                spotifyId: artistData.id,
+                name: artistData.name,
+            });
+            await tx.orm.public.IgnoredArtistsByUser.create({ userId, artistId: newArtist.id });
         })
     }else{
-        const isAlreadyConnected = (await prisma.IgnoredArtistsByUser.findMany({
-            where:{userId:Number.parseInt(req.user.id)}
-        })).map(many=>many.artistId).includes(artist.id)
+        const ignoredArtists = await db.orm.public.IgnoredArtistsByUser.where({ userId }).all();
+        const isAlreadyConnected = ignoredArtists.some((entry) => entry.artistId === artist.id);
         if(!isAlreadyConnected){
-            await prisma.user.update({
-                where:{id:Number.parseInt(req.user.id)},
-                data:{
-                    bannedArtists: {
-                        create:[{
-                            artist:{
-                                connect:{
-                                    id:artist.id
-                                }
-                            }
-                        }]
-                    }
-                }
-            })
+            await db.orm.public.IgnoredArtistsByUser.create({ userId, artistId: artist.id });
         }
     }
     myCache.del("user_"+req.user.id)
@@ -97,9 +68,8 @@ tracksRouter.post("/usedtracks",async(req,res)=>{
         return
     }
     for(const track of req.body.tracks){
-      const alreadytrack = await prisma.track.findUnique({
-        where:{spotifyId:track}
-      })
+      const userId = Number.parseInt(req.user.id);
+      const alreadytrack = await db.orm.public.Track.where({ spotifyId: track }).first();
       if(!alreadytrack){
           const trackData = await newAxios.get(`https://api.spotify.com/v1/tracks/${track}`,{
               headers: {
@@ -108,52 +78,29 @@ tracksRouter.post("/usedtracks",async(req,res)=>{
           }).then(response=>{
               return {id:response.data.id,name:response.data.name,artists:[{id:response.data.artists[0].id,name:response.data.artists[0].name}]}
           })
-          let alreadyArtist = await prisma.artist.findUnique({
-              where:{spotifyId:trackData.artists[0].id}
-          })
-          if(!alreadyArtist){
-            alreadyArtist = await prisma.artist.create({
-                data:{
-                    spotifyId:trackData.artists[0].id,
-                    name:trackData.artists[0].name
-                }
-            })
-          }
-          await prisma.user.update({
-              where:{id:Number.parseInt(req.user.id)},
-              data:{
-                  usedTracks: {
-                      create:[{
-                          track:{
-                              create:{
-                                  spotifyId:trackData.id,
-                                  name:trackData.name,
-                                  artistId:alreadyArtist.id
-                              }
-                          }
-                      }]
-                  }
-              }
+          let alreadyArtist = await db.orm.public.Artist
+              .where({ spotifyId: trackData.artists[0].id })
+              .first();
+          await db.transaction(async (tx) => {
+            let artist = alreadyArtist;
+            if (!artist) {
+              artist = await tx.orm.public.Artist.create({
+                spotifyId: trackData.artists[0].id,
+                name: trackData.artists[0].name,
+              });
+            }
+            const newTrack = await tx.orm.public.Track.create({
+              spotifyId: trackData.id,
+              name: trackData.name,
+              artistId: artist.id,
+            });
+            await tx.orm.public.UsedTracksByUser.create({ userId, trackId: newTrack.id });
           })
       }else{
-          const isAlreadyConnected = (await prisma.UsedTracksByUser.findMany({
-              where:{userId:Number.parseInt(req.user.id)}
-          })).map(many=>many.trackId).includes(alreadytrack.id)
+          const usedTracks = await db.orm.public.UsedTracksByUser.where({ userId }).all();
+          const isAlreadyConnected = usedTracks.some((entry) => entry.trackId === alreadytrack.id);
           if(!isAlreadyConnected){
-              await prisma.user.update({
-                  where:{id:Number.parseInt(req.user.id)},
-                  data:{
-                      usedTracks: {
-                          create:[{
-                              track:{
-                                  connect:{
-                                      id:alreadytrack.id
-                                  }
-                              }
-                          }]
-                      }
-                  }
-              })
+              await db.orm.public.UsedTracksByUser.create({ userId, trackId: alreadytrack.id });
           }
       }
     }
@@ -167,20 +114,19 @@ tracksRouter.get("/unban/:artist",async(req,res)=>{
         res.status(400).json("Wrong artist!")
         return
     }
-    const artist = await prisma.artist.findUnique({
-        where:{spotifyId:req.params.artist}
-    })
+    const userId = Number.parseInt(req.user.id);
+    const artist = await db.orm.public.Artist.where({ spotifyId: req.params.artist }).first();
     if(!artist){
       res.status(400).json("Wrong artist!")
       return
     }
-    const isAlreadyConnected = (await prisma.IgnoredArtistsByUser.findMany({
-        where:{userId:Number.parseInt(req.user.id)}
-    })).map(many=>many.artistId).includes(artist.id)
-    if(isAlreadyConnected){
-      await prisma.IgnoredArtistsByUser.delete({
-        where: { userId_artistId: { artistId: artist.id, userId: Number.parseInt(req.user.id) }},
-      });
+    const ignoredArtist = await db.orm.public.IgnoredArtistsByUser
+        .where({ userId, artistId: artist.id })
+        .first();
+    if(ignoredArtist){
+      await db.orm.public.IgnoredArtistsByUser
+          .where({ userId, artistId: artist.id })
+          .deleteFirst();
     }
     myCache.del("user_"+req.user.id)
     res.json("Artist unbanned!")

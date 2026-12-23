@@ -6,15 +6,25 @@
   "scripts": {
     "start": "node ./index.js",
     "test": "echo \"Error: no test specified\" && exit 1",
-    "scan:secrets": "node scripts/scanSecrets.js"
+    "scan:secrets": "node scripts/scanSecrets.js",
+    "db:contract": "prisma contract emit",
+    "db:init": "prisma db init",
+    "db:verify": "prisma db verify"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  },
   "dependencies": {
-    "@prisma/adapter-mariadb": "7.10.0",
-    "@prisma/client": "7.10.0",
+    "@prisma/orm-family-sql": "^8.0.1",
+    "@prisma/orm-framework": "^8.0.1",
+    "@prisma/orm-postgres": "^8.0.1",
+    "@prisma/orm-target-postgres": "^8.0.1",
+    "@prisma/orm-toolchain": "^8.0.1",
+    "@types/pg": "^8.20.0",
     "axios": "^1.13.4",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
@@ -25,9 +35,11 @@
     "express-validator": "^7.0.1",
     "helmet": "^7.0.0",
     "jsonwebtoken": "^9.0.3",
-    "node-cache": "^5.1.2"
+    "node-cache": "^5.1.2",
+    "pg": "^8.22.0",
+    "temporal-polyfill": "^1.0.8"
   },
   "devDependencies": {
-    "prisma": "7.10.0"
+    "prisma": "^8.0.1"
   }
 }

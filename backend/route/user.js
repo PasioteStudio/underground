@@ -2,7 +2,7 @@ const { myCache, newAxios } = require("../config")
 const express = require("express");
 const { getToken } = require("../util/token");
 const { authenticate } = require("../middleware/auth");
-const { prisma } = require("../util/prisma");
+const { db } = require("../util/prisma");
 const { getCustomPlaylist,fetchAllTracksInPlaylist } = require("../spotify/playlist");
 const jwt = require("jsonwebtoken");
 
@@ -15,12 +15,8 @@ userRouter.patch("/genres",async(req,res)=>{
     res.status(400).json("Wrong genres!")
     return
   }
-  await prisma.user.update({
-    where:{id:Number.parseInt(req.user.id)},
-    data:{
-      genres:req.body.genres.join(",")
-    }
-  })
+  await db.orm.public.User.whereUnique({ id: Number.parseInt(req.user.id) })
+    .updateFirst({ genres: req.body.genres.join(",") });
   const token = jwt.sign(
     { id: req.user.id,refresh_token:req.user.refresh_token,playlist_id:req.user.playlist_id,genres:req.body.genres.join(","), spotify_id: req.user.spotify_id },
     process.env.JWT_SECRET,
@@ -43,7 +39,7 @@ userRouter.get("/",async(req,res)=>{
   }
   const spotifyToken = myCache.get("spotify_access"+req.user.id)
   const [userDB, user] = await Promise.all([
-    prisma.user.findUnique({where:{id:Number.parseInt(req.user.id)}}),
+    db.orm.public.User.whereUnique({ id: Number.parseInt(req.user.id) }).first(),
     newAxios.get("https://api.spotify.com/v1/me", {
       headers: {
         Authorization: `Bearer ${spotifyToken}`,
@@ -57,10 +53,8 @@ userRouter.get("/",async(req,res)=>{
   }
   
   if(userDB.name !== user.display_name){
-    await prisma.user.update({
-      where : {id:Number.parseInt(req.user.id)},
-      data: {name:user.display_name}
-    })
+    await db.orm.public.User.whereUnique({ id: Number.parseInt(req.user.id) })
+      .updateFirst({ name: user.display_name });
   }
 
   const [playlist, items] = await Promise.all([
@@ -68,10 +62,8 @@ userRouter.get("/",async(req,res)=>{
     fetchAllTracksInPlaylist(req.user.playlist_id, spotifyToken)
   ])
   if(playlist.id !== req.user.playlist_id){
-    await prisma.user.update({
-      where:{id:Number.parseInt(req.user.id)},
-      data:{playlistId:playlist.id}
-    })
+    await db.orm.public.User.whereUnique({ id: Number.parseInt(req.user.id) })
+      .updateFirst({ playlistId: playlist.id });
     const token = jwt.sign(
       { id: userDB.id,refresh_token:req.user.refresh_token,playlist_id:playlist.id,genres:userDB.genres, spotify_id: userDB.spotify_id },
       process.env.JWT_SECRET,
@@ -96,23 +88,12 @@ userRouter.get("/",async(req,res)=>{
       }
     ]
   }))
-  const bannedArtists = await prisma.artist.findMany({
-    where:{
-      ignoredBy:{
-        some:{userId:Number.parseInt(req.user.id)}
-      }
-    },
-    select:{spotifyId:true, name:true}
-  }).then(artists => artists.map(a => ({id:a.spotifyId, name:a.name})))
-  /*const usedTracks = await Promise.all((await prisma.UsedTracksByUser.findMany({
-    where:{userId:Number.parseInt(req.user.id)}
-  })).map(async(many)=>{
-    const track = await prisma.track.findFirst({where:{id:many.trackId}})
-    const artist = await prisma.artist.findFirst({where:{id:track.artistId}})
-    return {id:track.spotifyId,name:track.name, artists:[{id:artist.spotifyId,name:artist.name}]}
-  }))*/
-  
-  const requestedUser = {name:user.display_name, ignoredArtists:bannedArtists,/*usedTracks,*/ playlist:{id:playlist.id,name:playlist.name,items:Newitems}, id:req.user.spotify_id,genres:userDB.genres}
+  const ignoredArtists = await db.orm.public.IgnoredArtistsByUser
+    .where({ userId: Number.parseInt(req.user.id) })
+    .include("artist")
+    .all();
+  const bannedArtists = ignoredArtists.map(({ artist }) => ({ id: artist.spotifyId, name: artist.name }));
+  const requestedUser = {name:user.display_name, ignoredArtists:bannedArtists, playlist:{id:playlist.id,name:playlist.name,items:Newitems}, id:req.user.spotify_id,genres:userDB.genres}
   myCache.set("user_"+req.user.id,requestedUser,5)
   res.json(requestedUser)
 })

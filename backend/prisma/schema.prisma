@@ -10,7 +10,7 @@ generator client {
 }
 
 datasource db {
-  provider = "mysql"
+  provider = "postgresql"
 }
 
 model User {
@@ -55,7 +55,6 @@ model UsedTracksByUser {
   assignedAt DateTime @default(now())
 
   @@id([userId, trackId])
-  @@index([userId, trackId])
 }
 
 model IgnoredArtistsByUser {
@@ -66,5 +65,4 @@ model IgnoredArtistsByUser {
   assignedAt DateTime @default(now())
 
   @@id([userId, artistId])
-  @@index([userId, artistId])
 }
